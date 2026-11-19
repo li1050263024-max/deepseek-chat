@@ -1,0 +1,12 @@
+{
+  "name": "deepseek-chat",
+  "private": true,
+  "version": "1.0.0",
+  "description": "在浏览器里和 DeepSeek 聊天",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

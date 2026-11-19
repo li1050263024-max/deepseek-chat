@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DeepSeek 对话</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar" id="sidebar">
+        <div class="brand">
+          <span class="mark" aria-hidden="true">深</span>
+          <div>
+            <p class="brand-name">DeepSeek</p>
+            <p class="brand-sub">网页对话</p>
+          </div>
+        </div>
+        <button class="new-chat" id="new-chat" type="button">新对话</button>
+        <nav class="chat-list" id="chat-list" aria-label="历史对话"></nav>
+        <p class="sidebar-note">对话保存在这台浏览器里。</p>
+      </aside>
+
+      <main class="stage">
+        <header class="topbar">
+          <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-label="打开对话列表">
+            菜单
+          </button>
+          <h1 id="chat-title">新对话</h1>
+          <button class="icon-btn" id="settings-btn" type="button">设置</button>
+        </header>
+
+        <section class="thread" id="thread" aria-live="polite"></section>
+
+        <form class="composer" id="composer">
+          <label class="sr-only" for="input">消息</label>
+          <textarea
+            id="input"
+            rows="1"
+            placeholder="写一条消息，Enter 发送，Shift + Enter 换行"
+            maxlength="8000"
+          ></textarea>
+          <div class="composer-actions">
+            <p class="hint" id="hint">尚未配置 API Key</p>
+            <button class="send" id="send" type="submit">发送</button>
+            <button class="stop" id="stop" type="button" hidden>停止</button>
+          </div>
+        </form>
+      </main>
+    </div>
+
+    <dialog class="settings" id="settings">
+      <form method="dialog" id="settings-form">
+        <header>
+          <h2>接入 DeepSeek</h2>
+          <p>密钥只留在这台浏览器，或写在本机 <code>.env</code>，不会进入 Git。</p>
+        </header>
+        <label>
+          API Key
+          <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-..." />
+        </label>
+        <label class="check">
+          <input id="show-key" type="checkbox" />
+          显示密钥
+        </label>
+        <label>
+          模型
+          <select id="model">
+            <option value="deepseek-chat">deepseek-chat · 日常对话</option>
+            <option value="deepseek-reasoner">deepseek-reasoner · 先思考再回答</option>
+          </select>
+        </label>
+        <label>
+          系统提示（可选）
+          <textarea id="system-prompt" rows="4" maxlength="4000" placeholder="例如：用简体中文回答，先给结论。"></textarea>
+        </label>
+        <p class="env-note" id="env-note" hidden>本机 .env 已配置密钥，页面里可以留空。</p>
+        <div class="dialog-actions">
+          <button class="ghost" id="settings-cancel" type="button" value="cancel">取消</button>
+          <button class="send" type="submit" value="default">保存</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script src="app.js"></script>
+  </body>
+</html>
