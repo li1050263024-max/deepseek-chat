@@ -1,8 +1,8 @@
 {
-  "name": "deepseek-chat",
+  "name": "gemini-chat",
   "private": true,
   "version": "1.0.0",
-  "description": "在浏览器里和 DeepSeek 聊天",
+  "description": "在浏览器里和 Gemini 4 Argon 聊天",
   "scripts": {
     "start": "node server.js"
   },

@@ -3,20 +3,29 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>DeepSeek 对话</title>
+    <title>Gemini 对话</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <div class="app">
       <aside class="sidebar" id="sidebar">
         <div class="brand">
-          <span class="mark" aria-hidden="true">深</span>
+          <span class="mark" aria-hidden="true">氩</span>
           <div>
-            <p class="brand-name">DeepSeek</p>
-            <p class="brand-sub">网页对话</p>
+            <p class="brand-name">Gemini</p>
+            <p class="brand-sub">4 Argon</p>
           </div>
         </div>
         <button class="new-chat" id="new-chat" type="button">新对话</button>
+        <section class="persona" aria-label="人设卡">
+          <p class="persona-name" id="persona-name">未导入人设</p>
+          <button class="import-btn" id="import-persona" type="button">导入人设卡</button>
+          <button class="import-btn" id="clear-persona" type="button" hidden>清除人设</button>
+          <input id="persona-file" type="file" accept="application/json,.json,image/png,.png" hidden />
+          <p class="sidebar-note" id="persona-error"></p>
+          <p class="sidebar-note" id="card-label" hidden>已保存的人设</p>
+          <div class="card-list" id="card-list"></div>
+        </section>
         <nav class="chat-list" id="chat-list" aria-label="历史对话"></nav>
         <p class="sidebar-note">对话保存在这台浏览器里。</p>
       </aside>
@@ -52,26 +61,27 @@
     <dialog class="settings" id="settings">
       <form method="dialog" id="settings-form">
         <header>
-          <h2>接入 DeepSeek</h2>
-          <p>密钥只留在这台浏览器，或写在本机 <code>.env</code>，不会进入 Git。</p>
+          <h2>接入 Gemini</h2>
+          <p>填写中转站地址和密钥。留空地址则直连 Google。密钥只留在这台浏览器，不会进入 Git。</p>
         </header>
         <label>
+          中转地址
+          <input id="api-base" type="url" autocomplete="off" spellcheck="false" placeholder="https://你的中转站/v1" />
+        </label>
+        <label>
+          模型
+          <input id="model" type="text" autocomplete="off" spellcheck="false" placeholder="gemini-4-argon" />
+        </label>
+        <label>
           API Key
-          <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-..." />
+          <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-... 或 AIza..." />
         </label>
         <label class="check">
           <input id="show-key" type="checkbox" />
           显示密钥
         </label>
         <label>
-          模型
-          <select id="model">
-            <option value="deepseek-chat">deepseek-chat · 日常对话</option>
-            <option value="deepseek-reasoner">deepseek-reasoner · 先思考再回答</option>
-          </select>
-        </label>
-        <label>
-          系统提示（可选）
+          补充提示（可选）
           <textarea id="system-prompt" rows="4" maxlength="4000" placeholder="例如：用简体中文回答，先给结论。"></textarea>
         </label>
         <p class="env-note" id="env-note" hidden>本机 .env 已配置密钥，页面里可以留空。</p>
@@ -82,6 +92,6 @@
       </form>
     </dialog>
 
-    <script src="app.js"></script>
+    <script src="app.js?v=4"></script>
   </body>
 </html>

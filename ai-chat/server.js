@@ -33,7 +33,7 @@ function loadEnv(file) {
 loadEnv(path.join(ROOT, ".env"));
 
 const PORT = Number(process.env.PORT) || 3780;
-const MODELS = new Set(["deepseek-chat", "deepseek-reasoner"]);
+const MODEL = "gemini-4-argon";
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -53,7 +53,7 @@ function sendJson(res, status, body) {
   res.end(data);
 }
 
-function readBody(req, limit = 1_000_000) {
+function readBody(req, limit = 2_000_000) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -85,7 +85,7 @@ function readBody(req, limit = 1_000_000) {
 function apiKeyFrom(req) {
   const header = req.headers["x-api-key"];
   const fromHeader = Array.isArray(header) ? header[0] : header;
-  return String(fromHeader || process.env.DEEPSEEK_API_KEY || "").trim();
+  return cleanKey(fromHeader || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "");
 }
 
 function cleanMessages(input) {
@@ -95,28 +95,133 @@ function cleanMessages(input) {
     if (!item || typeof item.content !== "string") continue;
     const role =
       item.role === "assistant" || item.role === "system" ? item.role : "user";
-    const content = item.content.slice(0, 16000);
+    const content = item.content.slice(0, role === "system" ? 60000 : 16000);
     if (!content.trim()) continue;
     cleaned.push({ role, content });
   }
   return cleaned;
 }
 
-function deepseekErrorMessage(statusCode, raw) {
-  if (statusCode === 401) return "API Key 无效或已失效";
-  if (statusCode === 402) return "DeepSeek 账户余额不足";
+function toGeminiBody(messages) {
+  const system = [];
+  const contents = [];
+  for (const message of messages) {
+    if (message.role === "system") {
+      system.push(message.content);
+      continue;
+    }
+    const role = message.role === "assistant" ? "model" : "user";
+    const last = contents[contents.length - 1];
+    if (last && last.role === role) last.parts[0].text += `\n\n${message.content}`;
+    else contents.push({ role, parts: [{ text: message.content }] });
+  }
+  if (contents.length && contents[0].role === "model") {
+    contents.unshift({ role: "user", parts: [{ text: "请开始对话。" }] });
+  }
+  const body = {
+    contents,
+    generationConfig: {
+      thinkingConfig: { thinkingLevel: "medium" },
+    },
+  };
+  if (system.length) body.systemInstruction = { parts: [{ text: system.join("\n\n") }] };
+  return body;
+}
+
+function isPrivateHost(hostname) {
+  const host = String(hostname || "").toLowerCase().replace(/\.+$/, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
+  if (host === "::1" || host.includes(":")) return true;
+  const parts = host.split(".").map((item) => Number(item));
+  if (parts.length !== 4 || parts.some((item) => !Number.isInteger(item))) return false;
+  const [a, b] = parts;
+  return a === 0 || a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+}
+
+function cleanKey(value) {
+  return String(value || "").trim().replace(/^['"]|['"]$/g, "");
+}
+
+function resolveUpstream(body, apiKey) {
+  const model = String((body && body.model) || process.env.GEMINI_MODEL || MODEL).trim().slice(0, 120) || MODEL;
+  let requested = String((body && body.baseUrl) || process.env.GEMINI_BASE_URL || "").trim();
+  if (requested && !/^https?:\/\//i.test(requested)) requested = `https://${requested}`;
+  if (!requested) {
+    if (!apiKey.startsWith("AIza")) {
+      throw Object.assign(
+        new Error("这个密钥是中转站密钥，不能直接发给 Google。请在设置里填写中转地址，例如 https://你的中转站/v1"),
+        { status: 400 }
+      );
+    }
+    return {
+      kind: "gemini",
+      hostname: "generativelanguage.googleapis.com",
+      path: `/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+      model,
+      relay: false,
+    };
+  }
+  let url;
+  try {
+    url = new URL(requested);
+  } catch {
+    throw Object.assign(new Error("中转地址不是合法网址"), { status: 400 });
+  }
+  if (url.protocol !== "https:") {
+    throw Object.assign(new Error("中转地址需要以 https:// 开头"), { status: 400 });
+  }
+  if (isPrivateHost(url.hostname)) {
+    throw Object.assign(new Error("中转地址不能指向本机或内网"), { status: 400 });
+  }
+  const path = url.pathname.replace(/\/+$/, "");
+  if (url.hostname === "generativelanguage.googleapis.com") {
+    if (!apiKey.startsWith("AIza")) {
+      throw Object.assign(
+        new Error("中转密钥不能填到 Google 官方地址。请改成中转站地址，例如 https://你的中转站/v1"),
+        { status: 400 }
+      );
+    }
+    return {
+      kind: "gemini",
+      hostname: url.hostname,
+      path: `/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+      model,
+      relay: false,
+    };
+  }
+  if (path === "" || path === "/") {
+    return {
+      kind: "gemini",
+      hostname: url.hostname,
+      path: `/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+      model,
+      relay: true,
+    };
+  }
+  let openaiPath = /\/chat\/completions$/i.test(path) ? path : `${path}/chat/completions`;
+  openaiPath = openaiPath.replace(/\/{2,}/g, "/");
+  return { kind: "openai", hostname: url.hostname, path: `${openaiPath}${url.search}`, model, relay: true };
+}
+
+function publicError(statusCode, raw) {
   if (statusCode === 429) return "请求过于频繁，请稍后再试";
+  let message = "";
   try {
     const json = JSON.parse(raw);
-    if (json.error && json.error.message) {
-      const message = String(json.error.message);
-      if (/api key|sk-/i.test(message)) return "API Key 无效或已失效";
-      return message.slice(0, 180);
-    }
+    if (typeof json.error === "string") message = json.error;
+    else if (json.error && json.error.message) message = String(json.error.message);
   } catch {
-    /* DeepSeek 有时返回纯文本 */
+    message = String(raw || "").replace(/\s+/g, " ");
   }
-  return `DeepSeek 返回 ${statusCode}`;
+  message = message.replace(/AIza[0-9A-Za-z_-]+/g, "").replace(/sk-[0-9A-Za-z_-]+/g, "").trim();
+  if (/^<!doctype|^<html/i.test(message)) return "中转地址没有返回对话接口，请确认地址是否写到 /v1";
+  if (message) return message.slice(0, 180);
+  if (statusCode === 401 || statusCode === 403) return "中转站拒绝了这个密钥，请核对密钥和中转地址";
+  return `请求失败（${statusCode}）`;
+}
+
+function acceptableKey(apiKey) {
+  return apiKey.length >= 8 && apiKey.length <= 500 && !/[\s\u0000-\u001f]/.test(apiKey);
 }
 
 function handleChat(req, res) {
@@ -125,44 +230,42 @@ function handleChat(req, res) {
       const apiKey = apiKeyFrom(req);
       if (!apiKey) {
         sendJson(res, 400, {
-          error:
-            "请先在设置里填写 DeepSeek API Key，或在 ai-chat/.env 中配置 DEEPSEEK_API_KEY。",
+          error: "请先在设置里填写 Gemini API Key，或在 ai-chat/.env 中配置 GEMINI_API_KEY。",
         });
         return;
       }
-      if (!/^sk-[A-Za-z0-9_-]{8,}$/.test(apiKey) || apiKey.length > 200) {
+      if (!acceptableKey(apiKey)) {
         sendJson(res, 400, {
-          error: "API Key 格式不正确。DeepSeek 的 Key 一般以 sk- 开头。",
+          error: "API Key 格式不正确。中转密钥和 Google 密钥都可以填写。",
         });
         return;
       }
 
-      const model = MODELS.has(body.model) ? body.model : "deepseek-chat";
       const messages = cleanMessages(body.messages);
       if (!messages.some((item) => item.role === "user")) {
         sendJson(res, 400, { error: "消息不能为空" });
         return;
       }
-
-      const payloadObj = {
-        model,
-        messages,
-        stream: true,
+      const target = resolveUpstream(body, apiKey);
+      const payload = JSON.stringify(
+        target.kind === "openai"
+          ? { model: target.model, messages, stream: true }
+          : toGeminiBody(messages)
+      );
+      const headers = {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+        "Content-Length": Buffer.byteLength(payload),
       };
-      if (model !== "deepseek-reasoner") payloadObj.temperature = 0.7;
-      const payload = JSON.stringify(payloadObj);
+      if (target.kind === "openai" || target.relay) headers.Authorization = `Bearer ${apiKey}`;
+      if (target.kind === "gemini") headers["x-goog-api-key"] = apiKey;
 
       const upstream = https.request(
         {
-          hostname: "api.deepseek.com",
-          path: "/chat/completions",
+          hostname: target.hostname,
+          path: target.path,
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${apiKey}`,
-            Accept: "text/event-stream",
-            "Content-Length": Buffer.byteLength(payload),
-          },
+          headers,
         },
         (up) => {
           if (up.statusCode && up.statusCode >= 400) {
@@ -171,9 +274,9 @@ function handleChat(req, res) {
             up.on("end", () => {
               const raw = Buffer.concat(chunks).toString("utf8");
               if (!res.headersSent) {
-                const status = up.statusCode === 401 || up.statusCode === 402 ? up.statusCode : 502;
+                const status = up.statusCode === 401 || up.statusCode === 403 ? up.statusCode : 502;
                 sendJson(res, status, {
-                  error: deepseekErrorMessage(up.statusCode, raw),
+                  error: publicError(up.statusCode, raw),
                 });
               }
             });
@@ -197,12 +300,12 @@ function handleChat(req, res) {
 
       upstream.on("error", (err) => {
         if (!res.headersSent) {
-          sendJson(res, 502, { error: `无法连接 DeepSeek：${err.message}` });
+          sendJson(res, 502, { error: `无法连接接口：${err.message}` });
         } else if (!res.writableEnded) {
           res.end();
         }
       });
-      upstream.setTimeout(120000, () => {
+      upstream.setTimeout(180000, () => {
         upstream.destroy(new Error("请求超时"));
       });
 
@@ -248,7 +351,7 @@ const server = http.createServer((req, res) => {
   if (req.method === "GET" && pathname === "/api/health") {
     sendJson(res, 200, {
       ok: true,
-      hasEnvKey: Boolean(process.env.DEEPSEEK_API_KEY),
+      hasEnvKey: Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY),
     });
     return;
   }
@@ -260,5 +363,5 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`DeepSeek 聊天页已启动：http://${HOST}:${PORT}`);
+  console.log(`Gemini 聊天页已启动：http://${HOST}:${PORT}`);
 });

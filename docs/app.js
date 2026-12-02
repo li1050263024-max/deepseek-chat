@@ -1,4 +1,5 @@
-const STORAGE_KEY = "deepseek-chat-v1";
+const STORAGE_KEY = "gemini-chat-v1";
+const MODEL = "gemini-4-argon";
 
 const els = {
   sidebar: document.querySelector("#sidebar"),
@@ -15,12 +16,20 @@ const els = {
   settingsBtn: document.querySelector("#settings-btn"),
   settings: document.querySelector("#settings"),
   settingsForm: document.querySelector("#settings-form"),
-  apiKey: document.querySelector("#api-key"),
-  showKey: document.querySelector("#show-key"),
+  apiBase: document.querySelector("#api-base"),
   model: document.querySelector("#model"),
+  apiKey: document.querySelector("#api-key"),
+  cardList: document.querySelector("#card-list"),
+  cardLabel: document.querySelector("#card-label"),
+  showKey: document.querySelector("#show-key"),
   systemPrompt: document.querySelector("#system-prompt"),
   envNote: document.querySelector("#env-note"),
   cancel: document.querySelector("#settings-cancel"),
+  personaName: document.querySelector("#persona-name"),
+  importPersona: document.querySelector("#import-persona"),
+  clearPersona: document.querySelector("#clear-persona"),
+  personaFile: document.querySelector("#persona-file"),
+  personaError: document.querySelector("#persona-error"),
 };
 
 const state = loadState();
@@ -31,29 +40,70 @@ let abortController = null;
 function loadState() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-    if (saved && Array.isArray(saved.conversations)) return saved;
+    if (saved && Array.isArray(saved.conversations)) return normalizeState(saved);
   } catch {
     /* 旧数据损坏时重新开始 */
   }
-  const first = createConversation();
+  const first = blankConversation();
   return {
-    settings: { apiKey: "", model: "deepseek-chat", systemPrompt: "" },
+    settings: { apiKey: "", baseUrl: "", model: MODEL, systemPrompt: "" },
+    persona: null,
+    cards: [],
     conversations: [first],
     activeId: first.id,
   };
 }
 
-function saveState() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+function normalizeState(saved) {
+  if (!saved.settings) saved.settings = {};
+  if (typeof saved.settings.baseUrl !== "string") saved.settings.baseUrl = "";
+  if (typeof saved.settings.model !== "string" || !saved.settings.model.trim()) {
+    saved.settings.model = MODEL;
+  }
+  if (typeof saved.settings.apiKey !== "string") saved.settings.apiKey = "";
+  if (typeof saved.settings.systemPrompt !== "string") saved.settings.systemPrompt = "";
+  if (!Array.isArray(saved.cards)) saved.cards = [];
+  const seeds = [];
+  if (saved.persona && saved.persona.name) seeds.push(saved.persona);
+  for (const chat of saved.conversations) {
+    if (chat && chat.persona && chat.persona.name) seeds.push(chat.persona);
+  }
+  for (const persona of seeds) {
+    const exists = saved.cards.some((card) => card.name === persona.name && card.prompt === persona.prompt);
+    if (exists) continue;
+    saved.cards.push({
+      id: persona.id || `card_${Math.random().toString(36).slice(2, 8)}`,
+      name: persona.name,
+      prompt: persona.prompt || "",
+      greeting: persona.greeting || "",
+      imageId: persona.imageId || "",
+    });
+  }
+  return saved;
 }
 
-function createConversation() {
+function saveState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    if (els.personaError) els.personaError.textContent = "浏览器空间不足，人设卡没有保存下来";
+  }
+}
+
+function blankConversation() {
   return {
     id: `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
     title: "新对话",
     messages: [],
+    persona: null,
     updatedAt: Date.now(),
   };
+}
+
+function createConversation() {
+  const chat = blankConversation();
+  if (state.persona) applyPersonaToChat(chat, state.persona);
+  return chat;
 }
 
 function activeConversation() {
@@ -122,16 +172,17 @@ function renderThread() {
     const empty = document.createElement("div");
     empty.className = "empty";
     empty.innerHTML =
-      "<h2>从一句问话开始</h2><p>在右上角设置里填入你自己的 DeepSeek API Key。密钥只保存在这台浏览器，不会进入 Git。</p>";
+      "<h2>从一句问话开始</h2><p>在设置里填入 Gemini API Key。需要角色扮演时，从侧边栏导入 JSON 或 PNG 人设卡。PNG 会成为对话背景。</p>";
     els.thread.append(empty);
     return;
   }
+  const speaker = chat.persona && chat.persona.name ? chat.persona.name : "Argon";
   for (const message of chat.messages) {
     const article = document.createElement("article");
     article.className = `message ${message.role}`;
     const who = document.createElement("p");
     who.className = "who";
-    who.textContent = message.role === "user" ? "你" : "DeepSeek";
+    who.textContent = message.role === "user" ? "你" : speaker;
     const bubble = document.createElement("div");
     bubble.className = "bubble";
     if (message.reasoning) {
@@ -149,7 +200,10 @@ function renderThread() {
     if (message.role === "assistant") body.innerHTML = renderRich(message.content || "");
     else body.textContent = message.content || "";
     bubble.append(body);
-    article.append(who, bubble);
+    const wrap = document.createElement("div");
+    wrap.className = "bubble-wrap";
+    wrap.append(who, bubble);
+    article.append(wrap);
     els.thread.append(article);
   }
   if (chat.error) {
@@ -163,9 +217,16 @@ function renderThread() {
 
 function renderHint() {
   const ready = Boolean(state.settings.apiKey || (proxyAvailable && hasEnvKey));
-  els.hint.textContent = ready
-    ? `当前模型 ${state.settings.model}`
-    : "尚未配置 API Key";
+  const persona = activeConversation() && activeConversation().persona;
+  const who = persona ? ` · ${persona.name}` : "";
+  const via = (state.settings.baseUrl || "").trim() ? "中转" : "官方";
+  els.hint.textContent = ready ? `${currentModel()} · ${via}${who}` : "尚未配置 API Key";
+}
+
+function renderPersona() {
+  const persona = activeConversation() && activeConversation().persona;
+  els.personaName.textContent = persona ? `当前人设：${persona.name}` : "未导入人设";
+  els.clearPersona.hidden = !persona;
 }
 
 function render() {
@@ -178,17 +239,49 @@ function render() {
   renderList();
   renderThread();
   renderHint();
+  renderPersona();
+  renderCards();
+  renderBackdrop();
+}
+
+function renderCards() {
+  if (!Array.isArray(state.cards)) state.cards = [];
+  els.cardLabel.hidden = state.cards.length === 0;
+  els.cardList.replaceChildren();
+  for (const card of state.cards) {
+    const row = document.createElement("div");
+    row.className = "chat-item";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "chat-open";
+    open.textContent = card.name;
+    open.addEventListener("click", () => adoptPersona({ ...card }));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "delete-chat";
+    remove.setAttribute("aria-label", `删除人设${card.name}`);
+    remove.textContent = "删除";
+    remove.addEventListener("click", () => {
+      state.cards = state.cards.filter((item) => item.id !== card.id);
+      saveState();
+      render();
+      releaseImage(card.imageId);
+    });
+    row.append(open, remove);
+    els.cardList.append(row);
+  }
 }
 
 function deleteConversation(id) {
+  const removed = state.conversations.find((item) => item.id === id);
   state.conversations = state.conversations.filter((item) => item.id !== id);
   if (state.activeId === id) {
-    const next = createConversation();
-    if (!state.conversations.length) state.conversations.push(next);
+    if (!state.conversations.length) state.conversations.push(createConversation());
     state.activeId = state.conversations[0].id;
   }
   saveState();
   render();
+  if (removed && removed.persona) releaseImage(removed.persona.imageId);
 }
 
 function resizeInput() {
@@ -202,15 +295,348 @@ function setBusy(busy) {
   els.input.disabled = busy;
 }
 
+function fieldText(source, keys) {
+  for (const key of keys) {
+    if (source && typeof source[key] === "string" && source[key].trim()) return source[key].trim();
+  }
+  return "";
+}
+
+function parsePersonaCard(value) {
+  let data = value;
+  if (Array.isArray(data)) data = data[0];
+  if (!data || typeof data !== "object") throw new Error("人设卡必须是 JSON 对象");
+  const card = data.data && typeof data.data === "object" ? data.data : data;
+  const name =
+    fieldText(card, ["name", "char_name", "character_name", "姓名", "名字", "角色名"]) || "未命名角色";
+  const description = fieldText(card, ["description", "desc", "persona", "人设", "描述", "简介"]);
+  const personality = fieldText(card, ["personality", "性格"]);
+  const scenario = fieldText(card, ["scenario", "world", "场景", "背景"]);
+  const example = fieldText(card, ["mes_example", "example_dialogue", "example", "示例对话", "对话示例"]);
+  const system = fieldText(card, ["system_prompt", "system", "系统提示"]);
+  const post = fieldText(card, ["post_history_instructions", "post_history"]);
+  const greeting = fieldText(card, ["first_mes", "greeting", "first_message", "开场白", "问候"]);
+  const sections = [];
+  if (description) sections.push(`描述：\n${description}`);
+  if (personality) sections.push(`性格：\n${personality}`);
+  if (scenario) sections.push(`场景：\n${scenario}`);
+  if (example) sections.push(`对话示例：\n${example}`);
+  if (system) sections.push(system);
+  if (post) sections.push(post);
+  if (!sections.length && !greeting) throw new Error("这份 JSON 里没有可用的人设字段");
+  const prompt = [
+    `你正在扮演「${name}」。用这个角色的身份回复，保持人设，不要说明自己是模型。`,
+    ...sections,
+  ]
+    .join("\n\n")
+    .slice(0, 60000);
+  return { name: name.slice(0, 40), prompt, greeting: greeting.slice(0, 4000) };
+}
+
+function applyPersonaToChat(chat, persona) {
+  chat.persona = persona;
+  if (!chat.messages.length) {
+    chat.title = persona.name;
+    if (persona.greeting) chat.messages.push({ role: "assistant", content: persona.greeting });
+  }
+}
+
+function rememberCard(persona) {
+  if (!Array.isArray(state.cards)) state.cards = [];
+  if (!persona.id) persona.id = `card_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const saved = {
+    id: persona.id,
+    name: persona.name,
+    prompt: persona.prompt,
+    greeting: persona.greeting || "",
+    imageId: persona.imageId || "",
+  };
+  const index = state.cards.findIndex((card) => card.id === saved.id || card.name === saved.name);
+  const previous = index >= 0 ? state.cards[index] : null;
+  if (index >= 0) state.cards.splice(index, 1);
+  state.cards.unshift(saved);
+  state.cards = state.cards.slice(0, 30);
+  if (previous && previous.imageId && previous.imageId !== saved.imageId) releaseImage(previous.imageId);
+  return saved;
+}
+
+function adoptPersona(persona) {
+  const saved = rememberCard(persona);
+  state.persona = { ...saved };
+  const chat = activeConversation();
+  const hadUser = chat.messages.some((message) => message.role === "user");
+  chat.persona = { ...saved };
+  if (!hadUser) {
+    chat.title = persona.name;
+    chat.messages = persona.greeting ? [{ role: "assistant", content: persona.greeting }] : [];
+  }
+  chat.updatedAt = Date.now();
+  els.personaError.textContent = "";
+  saveState();
+  render();
+}
+
+function importPersonaText(text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("这个文件不是合法的 JSON");
+  }
+  adoptPersona(parsePersonaCard(parsed));
+}
+
+const imageUrls = new Map();
+let backdropToken = 0;
+
+function imageDb() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("gemini-chat-images", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("images");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function savePortrait(id, blob) {
+  return imageDb().then(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction("images", "readwrite");
+        tx.objectStore("images").put(blob, id);
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => reject(tx.error);
+      })
+  );
+}
+
+function loadPortraitUrl(id) {
+  if (imageUrls.has(id)) return Promise.resolve(imageUrls.get(id));
+  return imageDb().then(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction("images", "readonly");
+        const request = tx.objectStore("images").get(id);
+        request.onsuccess = () => {
+          db.close();
+          const blob = request.result;
+          if (!blob) {
+            resolve("");
+            return;
+          }
+          const url = URL.createObjectURL(blob);
+          imageUrls.set(id, url);
+          resolve(url);
+        };
+        request.onerror = () => reject(request.error);
+      })
+  );
+}
+
+function deletePortrait(id) {
+  const url = imageUrls.get(id);
+  if (url) {
+    URL.revokeObjectURL(url);
+    imageUrls.delete(id);
+  }
+  return imageDb().then(
+    (db) =>
+      new Promise((resolve) => {
+        const tx = db.transaction("images", "readwrite");
+        tx.objectStore("images").delete(id);
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => resolve();
+      })
+  );
+}
+
+function usedImageIds() {
+  const ids = new Set();
+  if (state.persona && state.persona.imageId) ids.add(state.persona.imageId);
+  for (const card of state.cards || []) {
+    if (card.imageId) ids.add(card.imageId);
+  }
+  for (const chat of state.conversations) {
+    if (chat.persona && chat.persona.imageId) ids.add(chat.persona.imageId);
+  }
+  return ids;
+}
+
+function releaseImage(id) {
+  if (id && !usedImageIds().has(id)) deletePortrait(id);
+}
+
+function renderBackdrop() {
+  const stage = document.querySelector(".stage");
+  const persona = activeConversation() && activeConversation().persona;
+  const imageId = persona && persona.imageId;
+  const token = ++backdropToken;
+  if (!imageId) {
+    stage.classList.remove("has-portrait");
+    stage.style.backgroundImage = "";
+    return;
+  }
+  loadPortraitUrl(imageId)
+    .then((url) => {
+      if (token !== backdropToken) return;
+      if (!url) {
+        stage.classList.remove("has-portrait");
+        stage.style.backgroundImage = "";
+        return;
+      }
+      stage.classList.add("has-portrait");
+      stage.style.backgroundImage = `url("${url}")`;
+    })
+    .catch(() => {
+      if (token !== backdropToken) return;
+      stage.classList.remove("has-portrait");
+    });
+}
+
+function decodeBase64Utf8(value) {
+  const clean = value.replace(/\s/g, "");
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+function inflateZlib(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
+  return new Response(stream).arrayBuffer().then((buffer) => new Uint8Array(buffer));
+}
+
+async function readItxt(data) {
+  const zero = data.indexOf(0);
+  if (zero <= 0) return null;
+  const key = new TextDecoder("latin1").decode(data.subarray(0, zero));
+  const compressed = data[zero + 1] === 1;
+  const nextNull = (from) => {
+    const index = data.indexOf(0, from);
+    return index === -1 ? data.length : index;
+  };
+  const langEnd = nextNull(zero + 3);
+  const transEnd = nextNull(langEnd + 1);
+  const textBytes = data.subarray(transEnd + 1);
+  const decoded = compressed ? await inflateZlib(textBytes) : textBytes;
+  return { key, value: new TextDecoder("utf-8").decode(decoded) };
+}
+
+async function readPngCard(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (bytes.length < 8 || signature.some((byte, index) => bytes[index] !== byte)) {
+    throw new Error("这不是 PNG 人设卡");
+  }
+  const view = new DataView(buffer);
+  const latin1 = new TextDecoder("latin1");
+  const texts = {};
+  let offset = 8;
+  while (offset + 12 <= bytes.length) {
+    const length = view.getUint32(offset);
+    const type = latin1.decode(bytes.subarray(offset + 4, offset + 8));
+    const start = offset + 8;
+    const end = start + length;
+    if (end + 4 > bytes.length) break;
+    const data = bytes.subarray(start, end);
+    if (type === "tEXt") {
+      const zero = data.indexOf(0);
+      if (zero > 0) texts[latin1.decode(data.subarray(0, zero))] = latin1.decode(data.subarray(zero + 1));
+    } else if (type === "zTXt" && data.indexOf(0) > 0 && data[data.indexOf(0) + 1] === 0) {
+      const zero = data.indexOf(0);
+      texts[latin1.decode(data.subarray(0, zero))] = new TextDecoder("utf-8").decode(
+        await inflateZlib(data.subarray(zero + 2))
+      );
+    } else if (type === "iTXt") {
+      const parsed = await readItxt(data);
+      if (parsed) texts[parsed.key] = parsed.value;
+    }
+    offset = end + 4;
+    if (type === "IEND") break;
+  }
+  const entry = ["ccv3", "chara"]
+    .map((name) => {
+      const found = Object.keys(texts).find((key) => key.toLowerCase() === name);
+      return found ? texts[found] : "";
+    })
+    .find(Boolean);
+  if (!entry) throw new Error("这张 PNG 里没有人设卡数据");
+  const trimmed = entry.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) return trimmed;
+  try {
+    return decodeBase64Utf8(trimmed);
+  } catch {
+    throw new Error("PNG 里的人设数据无法解码");
+  }
+}
+
+async function importPersonaFile(file) {
+  const isPng = file.type === "image/png" || /\.png$/i.test(file.name);
+  const limit = isPng ? 8 * 1024 * 1024 : 1024 * 1024;
+  if (file.size > limit) {
+    els.personaError.textContent = isPng ? "PNG 人设卡请小于 8MB" : "JSON 人设卡请小于 1MB";
+    return;
+  }
+  if (isPng) {
+    const buffer = await file.arrayBuffer();
+    let parsed;
+    try {
+      parsed = JSON.parse(await readPngCard(buffer));
+    } catch (error) {
+      if (error && error.message && error.message.indexOf("JSON") === -1) throw error;
+      throw new Error("PNG 里的人设数据不是合法 JSON");
+    }
+    const persona = parsePersonaCard(parsed);
+    persona.imageId = `img_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    await savePortrait(persona.imageId, new Blob([buffer], { type: "image/png" }));
+    adoptPersona(persona);
+    return;
+  }
+  importPersonaText(await file.text());
+}
+
 function payloadMessages(chat) {
   const messages = [];
-  const prompt = state.settings.systemPrompt.trim();
-  if (prompt) messages.push({ role: "system", content: prompt });
+  const parts = [];
+  if (chat.persona && chat.persona.prompt) parts.push(chat.persona.prompt);
+  const extra = state.settings.systemPrompt.trim();
+  if (extra) parts.push(extra);
+  if (parts.length) messages.push({ role: "system", content: parts.join("\n\n") });
   for (const message of chat.messages) {
     if (!message.content) continue;
     messages.push({ role: message.role, content: message.content });
   }
   return messages;
+}
+
+function toGeminiBody(messages) {
+  const system = [];
+  const contents = [];
+  for (const message of messages) {
+    if (message.role === "system") {
+      system.push(message.content);
+      continue;
+    }
+    const role = message.role === "assistant" ? "model" : "user";
+    const last = contents[contents.length - 1];
+    if (last && last.role === role) last.parts[0].text += `\n\n${message.content}`;
+    else contents.push({ role, parts: [{ text: message.content }] });
+  }
+  if (contents.length && contents[0].role === "model") {
+    contents.unshift({ role: "user", parts: [{ text: "请开始对话。" }] });
+  }
+  const body = {
+    contents,
+    generationConfig: { thinkingConfig: { thinkingLevel: "medium" } },
+  };
+  if (system.length) body.systemInstruction = { parts: [{ text: system.join("\n\n") }] };
+  return body;
 }
 
 async function sendMessage(text) {
@@ -225,14 +651,13 @@ async function sendMessage(text) {
   render();
   setBusy(true);
 
-    abortController = new AbortController();
-    try {
-      const response = await requestChat(payloadMessages(chat));
-
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        throw new Error(friendlyError(response.status, data));
-      }
+  abortController = new AbortController();
+  try {
+    const response = await requestChat(payloadMessages(chat));
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(friendlyError(response.status, data));
+    }
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -247,6 +672,7 @@ async function sendMessage(text) {
       renderThread();
     }
     if (buffer.trim()) applyEvent(reply, buffer);
+    if (reply.streamError) throw new Error(reply.streamError);
     if (!reply.content && !reply.reasoning) throw new Error("模型没有返回内容");
   } catch (error) {
     if (error.name !== "AbortError") {
@@ -264,47 +690,69 @@ async function sendMessage(text) {
 }
 
 function friendlyError(status, data) {
-  if (status === 401) return "API Key 无效或已失效";
-  if (status === 402) return "DeepSeek 账户余额不足";
   if (status === 429) return "请求过于频繁，请稍后再试";
   const raw = data && data.error;
-  const message = typeof raw === "string" ? raw : raw && raw.message ? raw.message : "";
-  if (/api key|sk-/i.test(message)) return "API Key 无效或已失效";
-  return String(message || `请求失败（${status}）`).slice(0, 180);
+  let message = typeof raw === "string" ? raw : raw && raw.message ? String(raw.message) : "";
+  message = message.replace(/AIza[0-9A-Za-z_-]+/g, "").replace(/sk-[0-9A-Za-z_-]+/g, "").trim();
+  if (message) return message.slice(0, 180);
+  if (status === 401 || status === 403) return "中转站拒绝了这个密钥，请核对密钥和中转地址";
+  return `请求失败（${status}）`;
+}
+
+function currentModel() {
+  return (state.settings.model || MODEL).trim() || MODEL;
+}
+
+function relayCompletionsUrl(baseUrl) {
+  const url = new URL(baseUrl);
+  let path = url.pathname.replace(/\/+$/, "");
+  if (!/\/chat\/completions$/i.test(path)) path = `${path}/chat/completions`;
+  url.pathname = path.replace(/\/{2,}/g, "/");
+  return url.toString();
 }
 
 function requestChat(messages) {
+  const model = currentModel();
+  const baseUrl = (state.settings.baseUrl || "").trim();
   if (proxyAvailable) {
     const headers = { "Content-Type": "application/json" };
     if (state.settings.apiKey) headers["X-Api-Key"] = state.settings.apiKey;
     return fetch("api/chat", {
       method: "POST",
       headers,
-      body: JSON.stringify({
-        model: state.settings.model,
-        messages,
-      }),
+      body: JSON.stringify({ model, baseUrl, messages }),
       signal: abortController.signal,
     });
   }
 
-  const apiKey = state.settings.apiKey.trim();
-  if (!apiKey) throw new Error("请先在设置里填写 DeepSeek API Key");
-  const payload = {
-    model: state.settings.model || "deepseek-chat",
-    messages,
-    stream: true,
-  };
-  if (payload.model !== "deepseek-reasoner") payload.temperature = 0.7;
-  return fetch("https://api.deepseek.com/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify(payload),
-    signal: abortController.signal,
-  });
+  const apiKey = state.settings.apiKey.trim().replace(/^['"]|['"]$/g, "");
+  if (!apiKey) throw new Error("请先在设置里填写 API Key");
+  if (!baseUrl && !apiKey.startsWith("AIza")) {
+    throw new Error("请先在设置里填写中转地址。以 sk- 开头的密钥要发给中转站，不能直接发给 Google。");
+  }
+  if (baseUrl && !baseUrl.includes("generativelanguage.googleapis.com")) {
+    return fetch(relayCompletionsUrl(baseUrl), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({ model, messages, stream: true }),
+      signal: abortController.signal,
+    });
+  }
+  return fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify(toGeminiBody(messages)),
+      signal: abortController.signal,
+    }
+  );
 }
 
 function applyEvent(reply, block) {
@@ -319,10 +767,28 @@ function applyEvent(reply, block) {
     } catch {
       continue;
     }
+    if (json.error) {
+      reply.streamError = friendlyError(json.error.code || 400, json);
+      continue;
+    }
     const delta = json.choices && json.choices[0] && json.choices[0].delta;
-    if (!delta) continue;
-    if (delta.reasoning_content) reply.reasoning += delta.reasoning_content;
-    if (delta.content) reply.content += delta.content;
+    if (delta) {
+      if (typeof delta.reasoning_content === "string") reply.reasoning += delta.reasoning_content;
+      if (typeof delta.reasoning === "string") reply.reasoning += delta.reasoning;
+      if (typeof delta.content === "string") reply.content += delta.content;
+      continue;
+    }
+    const parts =
+      json.candidates &&
+      json.candidates[0] &&
+      json.candidates[0].content &&
+      json.candidates[0].content.parts;
+    if (!Array.isArray(parts)) continue;
+    for (const part of parts) {
+      if (!part || typeof part.text !== "string") continue;
+      if (part.thought) reply.reasoning += part.text;
+      else reply.content += part.text;
+    }
   }
 }
 
@@ -360,9 +826,39 @@ els.menu.addEventListener("click", () => {
   els.sidebar.classList.toggle("open");
 });
 
+els.importPersona.addEventListener("click", () => {
+  els.personaFile.click();
+});
+
+els.personaFile.addEventListener("change", () => {
+  const file = els.personaFile.files && els.personaFile.files[0];
+  els.personaFile.value = "";
+  if (!file) return;
+  importPersonaFile(file).catch((error) => {
+    els.personaError.textContent = error.message || "无法读取人设卡";
+  });
+});
+
+els.clearPersona.addEventListener("click", () => {
+  const previous = activeConversation().persona;
+  state.persona = null;
+  const chat = activeConversation();
+  const hadUser = chat.messages.some((message) => message.role === "user");
+  chat.persona = null;
+  if (!hadUser) {
+    chat.messages = [];
+    chat.title = "新对话";
+  }
+  els.personaError.textContent = "";
+  saveState();
+  render();
+  if (previous) releaseImage(previous.imageId);
+});
+
 els.settingsBtn.addEventListener("click", () => {
+  els.apiBase.value = state.settings.baseUrl || "";
+  els.model.value = state.settings.model || MODEL;
   els.apiKey.value = state.settings.apiKey;
-  els.model.value = state.settings.model;
   els.systemPrompt.value = state.settings.systemPrompt;
   els.showKey.checked = false;
   els.apiKey.type = "password";
@@ -377,14 +873,32 @@ els.cancel.addEventListener("click", () => els.settings.close());
 
 els.settingsForm.addEventListener("submit", (event) => {
   event.preventDefault();
-  const apiKey = els.apiKey.value.trim();
-  if (apiKey && !apiKey.startsWith("sk-")) {
+  const apiKey = els.apiKey.value.trim().replace(/^['"]|['"]$/g, "");
+  let baseUrl = els.apiBase.value.trim();
+  if (baseUrl && !/^https?:\/\//i.test(baseUrl)) baseUrl = `https://${baseUrl}`;
+  if (apiKey && (apiKey.length < 8 || apiKey.length > 500 || /\s/.test(apiKey))) {
     els.envNote.hidden = false;
-    els.envNote.textContent = "Key 应以 sk- 开头。若本机 .env 已配置，这里可以留空。";
+    els.envNote.textContent = "密钥长度看起来不对。中转密钥一般以 sk- 开头。";
     return;
   }
+  if (apiKey && !apiKey.startsWith("AIza") && !baseUrl) {
+    els.envNote.hidden = false;
+    els.envNote.textContent = "这是中转密钥。请同时填写中转地址，例如 https://你的中转站/v1";
+    return;
+  }
+  if (baseUrl) {
+    try {
+      const url = new URL(baseUrl);
+      if (url.protocol !== "https:") throw new Error("https");
+    } catch {
+      els.envNote.hidden = false;
+      els.envNote.textContent = "中转地址需要是 https:// 开头的网址。";
+      return;
+    }
+  }
   state.settings.apiKey = apiKey;
-  state.settings.model = els.model.value;
+  state.settings.baseUrl = baseUrl;
+  state.settings.model = els.model.value.trim() || MODEL;
   state.settings.systemPrompt = els.systemPrompt.value;
   saveState();
   els.settings.close();
