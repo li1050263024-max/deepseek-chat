@@ -1,5 +1,8 @@
 const STORAGE_KEY = "gemini-chat-v1";
 const MODEL = "gemini-4-argon";
+const OPENROUTER_MODEL = "google/gemini-4-argon";
+const OPENROUTER_API = "https://openrouter.ai/api/v1";
+const PUBLIC_SITE = "https://li1050263024-max.github.io/deepseek-chat/";
 
 const els = {
   sidebar: document.querySelector("#sidebar"),
@@ -215,12 +218,21 @@ function renderThread() {
   els.thread.scrollTop = els.thread.scrollHeight;
 }
 
+function usesOpenRouter() {
+  const key = (state.settings.apiKey || "").trim();
+  const base = (state.settings.baseUrl || "").trim();
+  if (base) return /openrouter\.ai/i.test(base);
+  return key.startsWith("sk-or-");
+}
+
 function renderHint() {
   const ready = Boolean(state.settings.apiKey || (proxyAvailable && hasEnvKey));
   const persona = activeConversation() && activeConversation().persona;
   const who = persona ? ` · ${persona.name}` : "";
-  const via = (state.settings.baseUrl || "").trim() ? "中转" : "官方";
-  els.hint.textContent = ready ? `${currentModel()} · ${via}${who}` : "尚未配置 API Key";
+  const openRouter = usesOpenRouter();
+  const via = openRouter ? "OpenRouter" : (state.settings.baseUrl || "").trim() ? "中转" : "官方";
+  const model = openRouter && currentModel() === MODEL ? OPENROUTER_MODEL : currentModel();
+  els.hint.textContent = ready ? `${model} · ${via}${who}` : "尚未配置 API Key";
 }
 
 function renderPersona() {
@@ -689,11 +701,21 @@ async function sendMessage(text) {
   }
 }
 
+let routeOpenRouter = false;
+
 function friendlyError(status, data) {
   if (status === 429) return "请求过于频繁，请稍后再试";
   const raw = data && data.error;
   let message = typeof raw === "string" ? raw : raw && raw.message ? String(raw.message) : "";
   message = message.replace(/AIza[0-9A-Za-z_-]+/g, "").replace(/sk-[0-9A-Za-z_-]+/g, "").trim();
+  if (routeOpenRouter) {
+    if (status === 401 || status === 403 || /api key|unauthorized|user not found|invalid.*(key|token)/i.test(message)) {
+      return "OpenRouter 拒绝了这个密钥。请到 openrouter.ai/keys 核对，密钥一般以 sk-or- 开头。";
+    }
+    if (/no endpoints|not a valid model|unknown model|model .*not found/i.test(message)) {
+      return "OpenRouter 没有这个模型。Gemini 4 Argon 请填写 google/gemini-4-argon。";
+    }
+  }
   if (message) return message.slice(0, 180);
   if (status === 401 || status === 403) return "中转站拒绝了这个密钥，请核对密钥和中转地址";
   return `请求失败（${status}）`;
@@ -705,30 +727,53 @@ function currentModel() {
 
 function relayCompletionsUrl(baseUrl) {
   const url = new URL(baseUrl);
+  const host = url.hostname.toLowerCase().replace(/\.+$/, "");
   let path = url.pathname.replace(/\/+$/, "");
-  if (!/\/chat\/completions$/i.test(path)) path = `${path}/chat/completions`;
+  if (host === "openrouter.ai" || host.endsWith(".openrouter.ai")) {
+    if (!path || path === "/api" || path === "/api/v1") path = "/api/v1/chat/completions";
+    else if (!/\/chat\/completions$/i.test(path)) path = `${path}/chat/completions`;
+  } else if (!/\/chat\/completions$/i.test(path)) {
+    path = `${path}/chat/completions`;
+  }
   url.pathname = path.replace(/\/{2,}/g, "/");
   return url.toString();
 }
 
 function requestChat(messages) {
-  const model = currentModel();
-  const baseUrl = (state.settings.baseUrl || "").trim();
+  const enteredModel = currentModel();
+  let baseUrl = (state.settings.baseUrl || "").trim();
+  if (baseUrl && !/^https?:\/\//i.test(baseUrl)) baseUrl = `https://${baseUrl}`;
+  const apiKey = (state.settings.apiKey || "").trim().replace(/^['"]|['"]$/g, "");
+  if (!baseUrl && apiKey.startsWith("sk-or-")) baseUrl = OPENROUTER_API;
+  routeOpenRouter = /openrouter\.ai/i.test(baseUrl);
+  const model = routeOpenRouter && enteredModel === MODEL ? OPENROUTER_MODEL : enteredModel;
   if (proxyAvailable) {
     const headers = { "Content-Type": "application/json" };
-    if (state.settings.apiKey) headers["X-Api-Key"] = state.settings.apiKey;
+    if (apiKey) headers["X-Api-Key"] = apiKey;
     return fetch("api/chat", {
       method: "POST",
       headers,
-      body: JSON.stringify({ model, baseUrl, messages }),
+      body: JSON.stringify({ model: enteredModel, baseUrl: (state.settings.baseUrl || "").trim(), messages }),
       signal: abortController.signal,
     });
   }
 
-  const apiKey = state.settings.apiKey.trim().replace(/^['"]|['"]$/g, "");
   if (!apiKey) throw new Error("请先在设置里填写 API Key");
   if (!baseUrl && !apiKey.startsWith("AIza")) {
-    throw new Error("请先在设置里填写中转地址。以 sk- 开头的密钥要发给中转站，不能直接发给 Google。");
+    throw new Error("请先在设置里填写中转地址。OpenRouter 密钥以 sk-or- 开头，地址可以留空。");
+  }
+  if (routeOpenRouter) {
+    return fetch(relayCompletionsUrl(baseUrl), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+        "HTTP-Referer": PUBLIC_SITE,
+        "X-Title": "Gemini chat",
+      },
+      body: JSON.stringify({ model, messages, stream: true }),
+      signal: abortController.signal,
+    });
   }
   if (baseUrl && !baseUrl.includes("generativelanguage.googleapis.com")) {
     return fetch(relayCompletionsUrl(baseUrl), {
@@ -740,6 +785,9 @@ function requestChat(messages) {
       body: JSON.stringify({ model, messages, stream: true }),
       signal: abortController.signal,
     });
+  }
+  if (!apiKey.startsWith("AIza")) {
+    throw new Error("OpenRouter 或其他中转密钥不能发给 Google。请把中转地址留空，或填写 https://openrouter.ai/api/v1");
   }
   return fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
@@ -881,9 +929,9 @@ els.settingsForm.addEventListener("submit", (event) => {
     els.envNote.textContent = "密钥长度看起来不对。中转密钥一般以 sk- 开头。";
     return;
   }
-  if (apiKey && !apiKey.startsWith("AIza") && !baseUrl) {
+  if (apiKey && !apiKey.startsWith("AIza") && !apiKey.startsWith("sk-or-") && !baseUrl) {
     els.envNote.hidden = false;
-    els.envNote.textContent = "这是中转密钥。请同时填写中转地址，例如 https://你的中转站/v1";
+    els.envNote.textContent = "这是中转密钥。请同时填写中转地址。OpenRouter 密钥以 sk-or- 开头，地址可以留空。";
     return;
   }
   if (baseUrl) {

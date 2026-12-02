@@ -34,6 +34,9 @@ loadEnv(path.join(ROOT, ".env"));
 
 const PORT = Number(process.env.PORT) || 3780;
 const MODEL = "gemini-4-argon";
+const OPENROUTER_MODEL = "google/gemini-4-argon";
+const OPENROUTER_API = "https://openrouter.ai/api/v1";
+const PUBLIC_SITE = "https://li1050263024-max.github.io/deepseek-chat/";
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -142,23 +145,48 @@ function cleanKey(value) {
   return String(value || "").trim().replace(/^['"]|['"]$/g, "");
 }
 
+function isOpenRouterKey(apiKey) {
+  return String(apiKey || "").startsWith("sk-or-");
+}
+
+function isOpenRouterHost(hostname) {
+  const host = String(hostname || "").toLowerCase().replace(/\.+$/, "");
+  return host === "openrouter.ai" || host.endsWith(".openrouter.ai");
+}
+
+function modelFor(model, openRouter) {
+  const trimmed = String(model || "").trim().slice(0, 120);
+  if (openRouter && (!trimmed || trimmed === MODEL)) return OPENROUTER_MODEL;
+  return trimmed || MODEL;
+}
+
+function openRouterPath(pathname) {
+  let route = String(pathname || "").replace(/\/+$/, "");
+  if (!route || route === "/api" || route === "/api/v1") route = "/api/v1/chat/completions";
+  else if (!/\/chat\/completions$/i.test(route)) route = `${route}/chat/completions`;
+  return route.replace(/\/{2,}/g, "/");
+}
+
 function resolveUpstream(body, apiKey) {
-  const model = String((body && body.model) || process.env.GEMINI_MODEL || MODEL).trim().slice(0, 120) || MODEL;
+  const requestedModel = String((body && body.model) || process.env.GEMINI_MODEL || MODEL).trim();
   let requested = String((body && body.baseUrl) || process.env.GEMINI_BASE_URL || "").trim();
   if (requested && !/^https?:\/\//i.test(requested)) requested = `https://${requested}`;
+  if (!requested && isOpenRouterKey(apiKey)) requested = OPENROUTER_API;
   if (!requested) {
     if (!apiKey.startsWith("AIza")) {
       throw Object.assign(
-        new Error("这个密钥是中转站密钥，不能直接发给 Google。请在设置里填写中转地址，例如 https://你的中转站/v1"),
+        new Error("这个密钥是中转站密钥，不能直接发给 Google。请填写中转地址；OpenRouter 密钥以 sk-or- 开头，地址可以留空。"),
         { status: 400 }
       );
     }
+    const model = modelFor(requestedModel, false);
     return {
       kind: "gemini",
       hostname: "generativelanguage.googleapis.com",
       path: `/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
       model,
       relay: false,
+      openRouter: false,
     };
   }
   let url;
@@ -173,11 +201,13 @@ function resolveUpstream(body, apiKey) {
   if (isPrivateHost(url.hostname)) {
     throw Object.assign(new Error("中转地址不能指向本机或内网"), { status: 400 });
   }
-  const path = url.pathname.replace(/\/+$/, "");
+  const openRouter = isOpenRouterHost(url.hostname);
+  const model = modelFor(requestedModel, openRouter);
+  const route = url.pathname.replace(/\/+$/, "");
   if (url.hostname === "generativelanguage.googleapis.com") {
-    if (!apiKey.startsWith("AIza")) {
+    if (!apiKey.startsWith("AIza") || isOpenRouterKey(apiKey)) {
       throw Object.assign(
-        new Error("中转密钥不能填到 Google 官方地址。请改成中转站地址，例如 https://你的中转站/v1"),
+        new Error("OpenRouter 或其他中转密钥不能发给 Google。OpenRouter 请把中转地址留空，或填写 https://openrouter.ai/api/v1"),
         { status: 400 }
       );
     }
@@ -187,23 +217,35 @@ function resolveUpstream(body, apiKey) {
       path: `/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
       model,
       relay: false,
+      openRouter: false,
     };
   }
-  if (path === "" || path === "/") {
+  if (openRouter) {
+    return {
+      kind: "openai",
+      hostname: url.hostname,
+      path: `${openRouterPath(route)}${url.search}`,
+      model,
+      relay: true,
+      openRouter: true,
+    };
+  }
+  if (route === "") {
     return {
       kind: "gemini",
       hostname: url.hostname,
       path: `/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
       model,
       relay: true,
+      openRouter: false,
     };
   }
-  let openaiPath = /\/chat\/completions$/i.test(path) ? path : `${path}/chat/completions`;
+  let openaiPath = /\/chat\/completions$/i.test(route) ? route : `${route}/chat/completions`;
   openaiPath = openaiPath.replace(/\/{2,}/g, "/");
-  return { kind: "openai", hostname: url.hostname, path: `${openaiPath}${url.search}`, model, relay: true };
+  return { kind: "openai", hostname: url.hostname, path: `${openaiPath}${url.search}`, model, relay: true, openRouter: false };
 }
 
-function publicError(statusCode, raw) {
+function publicError(statusCode, raw, openRouter) {
   if (statusCode === 429) return "请求过于频繁，请稍后再试";
   let message = "";
   try {
@@ -215,6 +257,20 @@ function publicError(statusCode, raw) {
   }
   message = message.replace(/AIza[0-9A-Za-z_-]+/g, "").replace(/sk-[0-9A-Za-z_-]+/g, "").trim();
   if (/^<!doctype|^<html/i.test(message)) return "中转地址没有返回对话接口，请确认地址是否写到 /v1";
+  if (openRouter) {
+    if (
+      statusCode === 401 ||
+      statusCode === 403 ||
+      /api key|unauthorized|user not found|invalid.*(key|token)/i.test(message)
+    ) {
+      return "OpenRouter 拒绝了这个密钥。请到 openrouter.ai/keys 核对，密钥一般以 sk-or- 开头。";
+    }
+    if (/no endpoints|not a valid model|unknown model|model .*not found/i.test(message)) {
+      return "OpenRouter 没有这个模型。Gemini 4 Argon 请填写 google/gemini-4-argon。";
+    }
+    if (message) return message.slice(0, 180);
+    return "OpenRouter 请求失败。请核对密钥，模型使用 google/gemini-4-argon。";
+  }
   if (message) return message.slice(0, 180);
   if (statusCode === 401 || statusCode === 403) return "中转站拒绝了这个密钥，请核对密钥和中转地址";
   return `请求失败（${statusCode}）`;
@@ -257,8 +313,14 @@ function handleChat(req, res) {
         Accept: "text/event-stream",
         "Content-Length": Buffer.byteLength(payload),
       };
-      if (target.kind === "openai" || target.relay) headers.Authorization = `Bearer ${apiKey}`;
-      if (target.kind === "gemini") headers["x-goog-api-key"] = apiKey;
+      if (target.openRouter || target.kind === "openai" || target.relay) {
+        headers.Authorization = `Bearer ${apiKey}`;
+      }
+      if (target.openRouter) {
+        headers["HTTP-Referer"] = PUBLIC_SITE;
+        headers["X-Title"] = "Gemini chat";
+      }
+      if (target.kind === "gemini" && !target.openRouter) headers["x-goog-api-key"] = apiKey;
 
       const upstream = https.request(
         {
@@ -276,7 +338,7 @@ function handleChat(req, res) {
               if (!res.headersSent) {
                 const status = up.statusCode === 401 || up.statusCode === 403 ? up.statusCode : 502;
                 sendJson(res, status, {
-                  error: publicError(up.statusCode, raw),
+                  error: publicError(up.statusCode, raw, target.openRouter),
                 });
               }
             });
@@ -362,6 +424,10 @@ const server = http.createServer((req, res) => {
   sendJson(res, 405, { error: "方法不支持" });
 });
 
-server.listen(PORT, HOST, () => {
-  console.log(`Gemini 聊天页已启动：http://${HOST}:${PORT}`);
-});
+if (require.main === module) {
+  server.listen(PORT, HOST, () => {
+    console.log(`Gemini 聊天页已启动：http://${HOST}:${PORT}`);
+  });
+}
+
+module.exports = { resolveUpstream, publicError };

@@ -2,9 +2,9 @@
 
 公开地址：https://li1050263024-max.github.io/deepseek-chat/
 
-默认模型是 `gemini-4-argon`。如果使用中转站，在「设置」里填写中转地址（一般到 `/v1`）和中转密钥。留空地址则直连 Google。密钥只留在这台浏览器，不会写入 Git。
+默认走 OpenRouter 上的 `google/gemini-4-argon`。OpenRouter 密钥以 `sk-or-` 开头，中转地址可以留空。其他中转站再填写地址。密钥只留在这台浏览器，不会写入 Git。
 
-公开页面由浏览器直接请求 Gemini API。本机也可以用 Node 转发。
+公开页面由浏览器直接请求 OpenRouter。本机也可以用 Node 转发。
 
 侧边栏的「导入人设卡」读取本地 JSON 或 PNG 角色卡，并把它作为当前对话的人设。导入后的人设会保存在这台浏览器里，可以再次点开使用。PNG 会成为对话背景。
 
@@ -23,10 +23,10 @@ node server.js
 
 任选一种：
 
-1. 打开页面右上角「设置」，粘贴 Gemini API Key，点保存。
+1. 打开页面右上角「设置」，粘贴 OpenRouter API Key（`sk-or-` 开头），点保存。中转地址可以留空。
 2. 复制 `.env.example` 为 `.env`，把 `GEMINI_API_KEY` 换成自己的密钥，再重启服务。
 
-密钥在 [Google AI Studio](https://aistudio.google.com/apikey) 申请。Gemini 4 Argon 需要付费额度。
+密钥在 [OpenRouter](https://openrouter.ai/keys) 申请。模型填写 `google/gemini-4-argon`。
 
 ## 人设卡
 

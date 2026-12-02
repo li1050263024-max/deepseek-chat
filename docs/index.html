@@ -62,19 +62,19 @@
       <form method="dialog" id="settings-form">
         <header>
           <h2>接入 Gemini</h2>
-          <p>填写中转站地址和密钥。留空地址则直连 Google。密钥只留在这台浏览器，不会进入 Git。</p>
+          <p>OpenRouter 密钥以 sk-or- 开头，中转地址可以留空。密钥只留在这台浏览器，不会进入 Git。</p>
         </header>
         <label>
           中转地址
-          <input id="api-base" type="url" autocomplete="off" spellcheck="false" placeholder="https://你的中转站/v1" />
+          <input id="api-base" type="url" autocomplete="off" spellcheck="false" placeholder="https://openrouter.ai/api/v1（可留空）" />
         </label>
         <label>
           模型
-          <input id="model" type="text" autocomplete="off" spellcheck="false" placeholder="gemini-4-argon" />
+          <input id="model" type="text" autocomplete="off" spellcheck="false" placeholder="google/gemini-4-argon" />
         </label>
         <label>
           API Key
-          <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-... 或 AIza..." />
+          <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-or-... 或 AIza..." />
         </label>
         <label class="check">
           <input id="show-key" type="checkbox" />
@@ -92,6 +92,6 @@
       </form>
     </dialog>
 
-    <script src="app.js?v=4"></script>
+    <script src="app.js?v=5"></script>
   </body>
 </html>
