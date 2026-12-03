@@ -112,22 +112,59 @@ button { cursor: pointer; }
 #persona-error:empty { display: none; }
 #persona-error { color: var(--danger); padding: 0; }
 
-.card-list {
+.side-lists {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-height: 180px;
-  overflow: auto;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
 }
 
+.list-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(12, 11, 9, 0.55);
+}
+
+.list-switch button {
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  padding: 8px 6px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.list-switch button:hover { color: var(--ink); }
+
+.list-switch button[aria-selected="true"] {
+  background: var(--copper);
+  color: var(--copper-ink);
+  font-weight: 650;
+}
+
+.list-switch button[aria-selected="true"]:hover {
+  color: var(--copper-ink);
+  filter: brightness(1.06);
+}
+
+.card-list,
 .chat-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  overflow: auto;
-  min-height: 0;
   flex: 1;
+  min-height: 0;
+  overflow: auto;
 }
+
+.card-list[hidden],
+.chat-list[hidden] { display: none; }
 
 .chat-item {
   display: grid;

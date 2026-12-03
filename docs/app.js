@@ -24,6 +24,8 @@ const els = {
   apiKey: document.querySelector("#api-key"),
   cardList: document.querySelector("#card-list"),
   cardLabel: document.querySelector("#card-label"),
+  tabCards: document.querySelector("#tab-cards"),
+  tabChats: document.querySelector("#tab-chats"),
   showKey: document.querySelector("#show-key"),
   systemPrompt: document.querySelector("#system-prompt"),
   envNote: document.querySelector("#env-note"),
@@ -52,6 +54,7 @@ function loadState() {
     settings: { apiKey: "", baseUrl: "", model: MODEL, systemPrompt: "" },
     persona: null,
     cards: [],
+    sidebarTab: "chats",
     conversations: [first],
     activeId: first.id,
   };
@@ -66,21 +69,23 @@ function normalizeState(saved) {
   if (typeof saved.settings.apiKey !== "string") saved.settings.apiKey = "";
   if (typeof saved.settings.systemPrompt !== "string") saved.settings.systemPrompt = "";
   if (!Array.isArray(saved.cards)) saved.cards = [];
-  const seeds = [];
-  if (saved.persona && saved.persona.name) seeds.push(saved.persona);
+  if (saved.sidebarTab !== "cards" && saved.sidebarTab !== "chats") saved.sidebarTab = "chats";
+  saved.persona = clonePersona(saved.persona);
   for (const chat of saved.conversations) {
-    if (chat && chat.persona && chat.persona.name) seeds.push(chat.persona);
+    if (!chat || typeof chat !== "object") continue;
+    chat.persona = clonePersona(chat.persona);
+  }
+  const seeds = [];
+  if (saved.persona) seeds.push(saved.persona);
+  for (const chat of saved.conversations) {
+    if (chat && chat.persona) seeds.push(chat.persona);
   }
   for (const persona of seeds) {
-    const exists = saved.cards.some((card) => card.name === persona.name && card.prompt === persona.prompt);
+    const exists = saved.cards.some((card) => card && card.name === persona.name && card.prompt === persona.prompt);
     if (exists) continue;
-    saved.cards.push({
-      id: persona.id || `card_${Math.random().toString(36).slice(2, 8)}`,
-      name: persona.name,
-      prompt: persona.prompt || "",
-      greeting: persona.greeting || "",
-      imageId: persona.imageId || "",
-    });
+    const card = clonePersona(persona);
+    if (!card.id) card.id = `card_${Math.random().toString(36).slice(2, 8)}`;
+    saved.cards.push(card);
   }
   return saved;
 }
@@ -253,12 +258,30 @@ function render() {
   renderHint();
   renderPersona();
   renderCards();
+  renderSidebarTab();
   renderBackdrop();
+}
+
+function renderSidebarTab() {
+  const tab = state.sidebarTab === "cards" ? "cards" : "chats";
+  state.sidebarTab = tab;
+  const showCards = tab === "cards";
+  els.sidebar.dataset.tab = tab;
+  els.tabCards.setAttribute("aria-selected", showCards ? "true" : "false");
+  els.tabChats.setAttribute("aria-selected", showCards ? "false" : "true");
+  els.cardList.hidden = !showCards;
+  els.list.hidden = showCards;
+  els.cardLabel.hidden = !showCards || !Array.isArray(state.cards) || state.cards.length > 0;
+}
+
+function selectSidebarTab(tab) {
+  state.sidebarTab = tab === "cards" ? "cards" : "chats";
+  saveState();
+  renderSidebarTab();
 }
 
 function renderCards() {
   if (!Array.isArray(state.cards)) state.cards = [];
-  els.cardLabel.hidden = state.cards.length === 0;
   els.cardList.replaceChildren();
   for (const card of state.cards) {
     const row = document.createElement("div");
@@ -345,24 +368,33 @@ function parsePersonaCard(value) {
   return { name: name.slice(0, 40), prompt, greeting: greeting.slice(0, 4000) };
 }
 
+function clonePersona(persona) {
+  if (!persona || typeof persona !== "object") return null;
+  if (typeof persona.name !== "string" || !persona.name) return null;
+  return {
+    id: typeof persona.id === "string" ? persona.id : "",
+    name: persona.name,
+    prompt: typeof persona.prompt === "string" ? persona.prompt : "",
+    greeting: typeof persona.greeting === "string" ? persona.greeting : "",
+    imageId: typeof persona.imageId === "string" ? persona.imageId : "",
+  };
+}
+
 function applyPersonaToChat(chat, persona) {
-  chat.persona = persona;
+  const snapshot = clonePersona(persona);
+  if (!snapshot) return;
+  chat.persona = snapshot;
   if (!chat.messages.length) {
-    chat.title = persona.name;
-    if (persona.greeting) chat.messages.push({ role: "assistant", content: persona.greeting });
+    chat.title = snapshot.name;
+    if (snapshot.greeting) chat.messages.push({ role: "assistant", content: snapshot.greeting });
   }
 }
 
 function rememberCard(persona) {
   if (!Array.isArray(state.cards)) state.cards = [];
-  if (!persona.id) persona.id = `card_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  const saved = {
-    id: persona.id,
-    name: persona.name,
-    prompt: persona.prompt,
-    greeting: persona.greeting || "",
-    imageId: persona.imageId || "",
-  };
+  const saved = clonePersona(persona);
+  if (!saved) return null;
+  if (!saved.id) saved.id = `card_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const index = state.cards.findIndex((card) => card.id === saved.id || card.name === saved.name);
   const previous = index >= 0 ? state.cards[index] : null;
   if (index >= 0) state.cards.splice(index, 1);
@@ -374,13 +406,15 @@ function rememberCard(persona) {
 
 function adoptPersona(persona) {
   const saved = rememberCard(persona);
-  state.persona = { ...saved };
+  if (!saved) return;
+  state.persona = clonePersona(saved);
   const chat = activeConversation();
+  const snapshot = clonePersona(saved);
   const hadUser = chat.messages.some((message) => message.role === "user");
-  chat.persona = { ...saved };
+  chat.persona = snapshot;
   if (!hadUser) {
-    chat.title = persona.name;
-    chat.messages = persona.greeting ? [{ role: "assistant", content: persona.greeting }] : [];
+    chat.title = snapshot.name;
+    chat.messages = snapshot.greeting ? [{ role: "assistant", content: snapshot.greeting }] : [];
   }
   chat.updatedAt = Date.now();
   els.personaError.textContent = "";
@@ -615,13 +649,15 @@ async function importPersonaFile(file) {
 
 function payloadMessages(chat) {
   const messages = [];
+  const own = clonePersona(chat && chat.persona);
   const parts = [];
-  if (chat.persona && chat.persona.prompt) parts.push(chat.persona.prompt);
+  if (own && own.prompt) parts.push(own.prompt);
   const extra = state.settings.systemPrompt.trim();
   if (extra) parts.push(extra);
   if (parts.length) messages.push({ role: "system", content: parts.join("\n\n") });
-  for (const message of chat.messages) {
-    if (!message.content) continue;
+  const history = chat && Array.isArray(chat.messages) ? chat.messages : [];
+  for (const message of history) {
+    if (!message || (message.role !== "user" && message.role !== "assistant") || !message.content) continue;
     messages.push({ role: message.role, content: message.content });
   }
   return messages;
@@ -873,6 +909,9 @@ els.newChat.addEventListener("click", () => {
 els.menu.addEventListener("click", () => {
   els.sidebar.classList.toggle("open");
 });
+
+els.tabCards.addEventListener("click", () => selectSidebarTab("cards"));
+els.tabChats.addEventListener("click", () => selectSidebarTab("chats"));
 
 els.importPersona.addEventListener("click", () => {
   els.personaFile.click();

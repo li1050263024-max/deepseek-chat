@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Gemini 对话</title>
-    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="styles.css?v=2" />
   </head>
   <body>
     <div class="app">
@@ -23,16 +23,22 @@
           <button class="import-btn" id="clear-persona" type="button" hidden>清除人设</button>
           <input id="persona-file" type="file" accept="application/json,.json,image/png,.png" hidden />
           <p class="sidebar-note" id="persona-error"></p>
-          <p class="sidebar-note" id="card-label" hidden>已保存的人设</p>
-          <div class="card-list" id="card-list"></div>
         </section>
-        <nav class="chat-list" id="chat-list" aria-label="历史对话"></nav>
+        <div class="side-lists">
+          <div class="list-switch" role="tablist" aria-label="切换侧栏列表">
+            <button type="button" id="tab-cards" role="tab" aria-controls="card-list" aria-selected="false">已保存人设</button>
+            <button type="button" id="tab-chats" role="tab" aria-controls="chat-list" aria-selected="true">最近聊天</button>
+          </div>
+          <p class="sidebar-note" id="card-label" hidden>还没有保存的人设。</p>
+          <div class="card-list" id="card-list" role="tabpanel" aria-labelledby="tab-cards" hidden></div>
+          <nav class="chat-list" id="chat-list" role="tabpanel" aria-labelledby="tab-chats" aria-label="最近聊天"></nav>
+        </div>
         <p class="sidebar-note">对话保存在这台浏览器里。</p>
       </aside>
 
       <main class="stage">
         <header class="topbar">
-          <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-label="打开对话列表">
+          <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-label="打开侧栏">
             菜单
           </button>
           <h1 id="chat-title">新对话</h1>
@@ -92,6 +98,6 @@
       </form>
     </dialog>
 
-    <script src="app.js?v=5"></script>
+    <script src="app.js?v=6"></script>
   </body>
 </html>
